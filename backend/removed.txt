@@ -1,0 +1,59 @@
+// User signup endpoint
+router.post("/signup", async (req, res) => {
+  const { username, password, originalSignature } = req.body;
+  const existingUser = await User.findOne({ username });
+
+  if (existingUser) {
+    return res.status(400).json({ message: "User already exists." });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 10);
+  const newUser = new User({ username, passwordHash, originalSignature });
+
+  await newUser.save();
+
+  const token = jwt.sign({ username }, process.env.JWT_SECRET);
+  res.status(201).json({
+    message: "User created successfully.",
+    token,
+    username: newUser.username,
+    originalSignature: newUser.originalSignature,
+  });
+});
+
+// Upload Original Signature
+router.post("/upload-original", upload.single("signature"), async (req, res) => {
+  const { uniqueId } = req.body;
+
+  if (!req.file) {
+    return res.status(400).json({ message: "No file uploaded." });
+  }
+
+  let user = await User.findOne({ uniqueId });
+
+  if (!user) {
+    // Create a new user if one does not exist
+    user = new User({ uniqueId });
+  } else if (user.originalSignature) {
+    // If user exists and already has an original signature
+    return res.status(400).json({ message: "Original signature already exists." });
+  }
+
+  try {
+    const uploadResult = await new Promise((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream({ folder: "signatures", resource_type: "image" }, (error, result) => {
+        if (error) reject(error);
+        else resolve(result);
+      });
+      stream.end(req.file.buffer);
+    });
+
+    // Save the uploaded signature URL to the user's record
+    user.originalSignature = uploadResult.secure_url;
+    await user.save();
+
+    res.json({ message: "Original signature uploaded successfully.", url: uploadResult.secure_url });
+  } catch (error) {
+    res.status(500).json({ message: "Cloudinary upload failed.", error: error.message });
+  }
+});
